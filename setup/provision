@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+test "$(id -u)" = 0
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+put_file() {
+    local src=$1 dest=$2 mode=$3
+    install -m "$mode" "$src" "$dest.birdagotchi-new"
+    mv -f "$dest.birdagotchi-new" "$dest"
+}
+case "${1:-}" in
+setup)
+    # Update the static hostname, its loopback entry and cloud-init's host template inputs.
+    sed -E '/^127\.0\.1\.1[[:space:]]/s/\bpwnagotchi\b/birdagotchi/g' /etc/hosts > "$work/hosts"
+    put_file "$work/hosts" /etc/hosts 0644
+    printf 'preserve_hostname: true\nhostname: birdagotchi\nfqdn: birdagotchi\n' > "$work/cloud"
+    put_file "$work/cloud" /etc/cloud/cloud.cfg.d/99-z-birdagotchi-hostname.cfg 0644
+    hostnamectl set-hostname birdagotchi
+    getent hosts birdagotchi
+    cfg=/etc/ssh/sshd_config.d/00-birdagotchi-key-only.conf
+    printf '%s\n' 'PubkeyAuthentication yes' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'AuthenticationMethods publickey' > "$work/sshd"
+    if test -f "$cfg"; then cp -p "$cfg" "$work/previous-sshd"; fi
+    put_file "$work/sshd" "$cfg" 0644
+    if ! sshd -t || ! sshd -T | awk '$1=="passwordauthentication" && $2=="no"{p=1} $1=="kbdinteractiveauthentication" && $2=="no"{k=1} $1=="authenticationmethods" && $2=="publickey"{m=1} END{exit !(k&&p&&m)}'; then
+        if test -f "$work/previous-sshd"; then put_file "$work/previous-sshd" "$cfg" 0644; else rm "$cfg"; fi
+        echo "SSH configuration validation failed; prior configuration restored."
+        exit 1
+    fi
+    systemctl reload ssh
+    curl -fsSL --retry 3 https://pkgs.tailscale.com/stable/raspbian/trixie.noarmor.gpg -o "$work/key"
+    curl -fsSL --retry 3 https://pkgs.tailscale.com/stable/raspbian/trixie.tailscale-keyring.list -o "$work/list"
+    put_file "$work/key" /usr/share/keyrings/tailscale-archive-keyring.gpg 0644
+    put_file "$work/list" /etc/apt/sources.list.d/tailscale.list 0644
+    apt-get update
+    apt-get install -y tailscale ufw
+    systemctl enable --now tailscaled
+    tailscale up
+    tailscale ip -4
+    ;;
+firewall)
+    # Verify this SSH session's destination matches our own Tailscale IP.
+    ts_ip=$(tailscale ip -4)
+    test -n "$ts_ip" && test "$ts_ip" = "${2:-}"
+    ip -4 addr show dev tailscale0 | grep -Fq "inet $ts_ip/"
+    # This is a fresh UFW installation. Preserve unexpected existing site rules for review.
+    ufw show added > "$work/rules"
+    if grep -E '^ufw ' "$work/rules" | grep -Ev '^ufw allow in on tailscale0( comment .*)?$'; then
+        echo 'Existing additional firewall rules shown above. Review before proceeding.'
+        exit 1
+    fi
+    sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw
+    grep -qx 'IPV6=yes' /etc/default/ufw
+    ufw allow in on tailscale0
+    ufw default deny incoming
+    ufw default allow outgoing
+    ufw --force enable
+    ufw status verbose
+    ;;
+*) exit 2 ;;
+esac

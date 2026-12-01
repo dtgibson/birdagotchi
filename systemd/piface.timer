@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh BirdWeather and the e-paper base image every three minutes
+
+[Timer]
+OnStartupSec=20s
+OnUnitActiveSec=3min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

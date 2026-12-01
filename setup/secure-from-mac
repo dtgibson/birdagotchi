@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+key=${BIRDAGOTCHI_SSH_KEY:?"Set BIRDAGOTCHI_SSH_KEY to the path of your SSH private key"}
+host_alias=${BIRDAGOTCHI_HOST_KEY_ALIAS:?"Set BIRDAGOTCHI_HOST_KEY_ALIAS to the previously trusted SSH hostname"}
+opts=(-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "HostKeyAlias=$host_alias" -o ConnectTimeout=8)
+step='.local/share/birdagotchi-setup/provision'
+lan=${BIRDAGOTCHI_LAN_HOST:?"Set BIRDAGOTCHI_LAN_HOST to the Pi LAN address"}
+target="$lan"
+if ! ssh "${opts[@]}" "pi@$target" true; then
+    target=$(/Applications/Tailscale.app/Contents/MacOS/Tailscale status --json | python3 -c 'import json,sys; peers=(json.load(sys.stdin).get("Peer") or {}).values(); print(next(p["TailscaleIPs"][0] for p in peers if p["HostName"]=="birdagotchi" and p["Online"]))')
+fi
+ssh -t "${opts[@]}" "pi@$target" "sudo /bin/bash \"\$HOME/$step\" setup"
+ts_ip=$(ssh "${opts[@]}" "pi@$target" 'tailscale ip -4')
+[[ "$ts_ip" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+echo "Checking key-only SSH over Tailscale at $ts_ip ..."
+for attempt in {1..12}; do
+    if ssh "${opts[@]}" -o PreferredAuthentications=publickey "pi@$ts_ip" 'test "$(hostname -s)" = birdagotchi'; then break; fi
+    sleep 3
+done
+# Pass the verified SSH destination to the root script inside the same Tailscale session.
+ssh -t "${opts[@]}" "pi@$ts_ip" 'set -e; set -- $SSH_CONNECTION; test "$3" = "$(tailscale ip -4)"; sudo /bin/bash "$HOME/.local/share/birdagotchi-setup/provision" firewall "$3"'
+ssh "${opts[@]}" -o PreferredAuthentications=publickey "pi@$ts_ip" 'hostname; systemctl --user is-enabled piface.timer; tailscale ip -4'
+if ssh "${opts[@]}" "pi@$lan" true 2>/dev/null; then
+    echo 'The LAN SSH path is still reachable. Firewall verification needs inspection.'
+    exit 1
+fi
+echo "Verified key-only SSH over Tailscale. The direct LAN SSH connection is blocked."

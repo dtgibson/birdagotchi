@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.venv/
+birdweather-[0-9]*.json
+birdweather-[0-9]*.tmp
+*.log
+.env
+.ssh/
+station.env
+.env.*
+*.bundle
+*.pem
+*.key

@@ -1,0 +1,11 @@
+[Unit]
+Description=Show BirdWeather detections and animate the e-paper face
+ConditionPathExists=/dev/spidev0.0
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/birdagotchi/station.env
+ExecStart=/usr/bin/python3 %h/.local/share/piface/bird_station.py
+TimeoutStartSec=200
+StandardOutput=truncate:%t/piface-refresh.log
+StandardError=journal
